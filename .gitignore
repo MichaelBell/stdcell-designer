@@ -1,0 +1,12 @@
+# Dependencies and build output
+node_modules/
+/dist/
+
+# Local environment settings
+/.env
+/.env.*
+!/.env.example
+
+# npm logs and OS metadata
+npm-debug.log*
+.DS_Store

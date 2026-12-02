@@ -1,0 +1,9 @@
+{
+  "name": "stdcell-designer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "python3 -m http.server --bind 127.0.0.1 8000 --directory public",
+    "test": "node test/verification.test.js"
+  }
+}
