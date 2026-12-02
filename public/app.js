@@ -1,9 +1,15 @@
 import { createEditor } from './editor.js';
-import { inverter } from './inverter.js';
+import { customGateId, gatePresets, targetForSchematic, validInputNames } from './gates.js';
 import { compileSchematic } from './schematic.js';
 import { biasResistanceMegohms, highThreshold, lowThreshold, testbench } from './verification.js';
 
 const results = document.querySelector('#results');
+const gateSelect = document.querySelector('#gate-target');
+const gateTitle = document.querySelector('#gate-title');
+const gateHint = document.querySelector('#gate-hint');
+const resultColumns = document.querySelector('#result-columns');
+const customInputs = document.querySelector('#custom-inputs');
+const inputNames = document.querySelector('#input-names');
 const wireLegend = document.querySelector('#wire-legend');
 const verify = document.querySelector('#verify');
 const status = document.querySelector('#status');
@@ -19,6 +25,35 @@ let showDiagnostics = false;
 let revision = 0;
 const editor = createEditor(document.querySelector('#schematic-editor'), onEdit);
 let compiled = compileSchematic(editor.schematic);
+let shown = editor.schematic;
+let target = targetForSchematic(shown);
+
+function inputLabel(name) {
+  return target.inputLabels?.[name] ?? name.toUpperCase();
+}
+
+function describeInputs(inputs) {
+  return target.inputs.map((name) => `${inputLabel(name)} = ${inputs[name]}`).join(', ');
+}
+
+function renderTarget() {
+  gateTitle.textContent = target.title;
+  gateHint.textContent = target.hint;
+  verify.textContent = `Verify ${target.name}`;
+  customInputs.hidden = shown.gateId !== customGateId;
+  if (shown.custom) {
+    inputNames.setCustomValidity('');
+    inputNames.value = shown.custom.names.join(', ');
+  }
+  const labels = [...target.inputs.map((name) => `Input ${inputLabel(name)}`), 'Expected Y', 'Measured Y', 'Result'];
+  resultColumns.replaceChildren(...labels.map((label) => {
+    const column = document.createElement('th');
+    column.scope = 'col';
+    column.textContent = label;
+    return column;
+  }));
+  netlistInput.replaceChildren(...target.truthTable.map(({ inputs }, index) => new Option(describeInputs(inputs), index)));
+}
 
 function selectMeasurement(measurement, selectedRow) {
   for (const row of results.rows) {
@@ -37,12 +72,25 @@ function renderResults() {
   results.replaceChildren();
   wireLegend.hidden = measurements.length === 0;
 
-  for (const expectedRow of inverter.truthTable) {
+  for (const [index, expectedRow] of target.truthTable.entries()) {
     const row = results.insertRow();
-    const measurement = measurements.find(({ inputs }) => inputs.a === expectedRow.inputs.a);
-    const input = row.insertCell();
-    input.textContent = expectedRow.inputs.a;
-    row.insertCell().textContent = expectedRow.expected;
+    const measurement = measurements[index];
+    for (const name of target.inputs) row.insertCell().textContent = expectedRow.inputs[name];
+    const expected = row.insertCell();
+    if (shown.gateId === customGateId) {
+      const field = document.createElement('select');
+      field.className = 'expected-value';
+      field.setAttribute('aria-label', `Expected Y for ${describeInputs(expectedRow.inputs)}`);
+      field.append(new Option('—', ''), new Option('0', '0'), new Option('1', '1'));
+      field.value = expectedRow.expected ?? '';
+      field.addEventListener('change', () => {
+        editor.setCustomExpected(index, field.value === '' ? null : Number(field.value));
+        results.rows[index].querySelector('.expected-value').focus({ preventScroll: true });
+      });
+      expected.append(field);
+    } else {
+      expected.textContent = expectedRow.expected;
+    }
 
     const voltage = row.insertCell();
     const result = row.insertCell();
@@ -55,12 +103,14 @@ function renderResults() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'row-input';
-    button.textContent = expectedRow.inputs.a;
-    button.setAttribute('aria-label', `Show wire voltages for input A = ${expectedRow.inputs.a}`);
+    button.textContent = expectedRow.inputs[target.inputs[0]];
+    button.setAttribute('aria-label', `Show wire voltages for ${describeInputs(expectedRow.inputs)}`);
     button.setAttribute('aria-pressed', 'false');
-    input.replaceChildren(button);
+    row.cells[0].replaceChildren(button);
     row.className = 'result-row';
-    row.addEventListener('click', () => selectMeasurement(measurement, row));
+    row.addEventListener('click', (event) => {
+      if (!event.target.closest('select')) selectMeasurement(measurement, row);
+    });
 
     voltage.textContent = `${measurement.voltage.toFixed(3)} V`;
     result.textContent = measurement.conflict ? 'Conflict' : outcomeLabels[measurement.outcome];
@@ -73,10 +123,10 @@ function renderResults() {
 }
 
 function renderDetails() {
-  const input = Number(netlistInput.value);
-  const measurement = measurements.find(({ inputs }) => inputs.a === input);
+  const index = Number(netlistInput.value);
+  const measurement = measurements[index];
   netlist.textContent = compiled.circuit
-    ? testbench(compiled.circuit, { a: input })
+    ? testbench(compiled.circuit, compiled.circuit.truthTable[index].inputs)
     : 'Complete the schematic to generate a SPICE testbench.';
   log.textContent = measurement?.log ?? 'Run verification to see simulator output.';
 }
@@ -103,6 +153,13 @@ function renderDiagnostics() {
 
 function onEdit(schematic) {
   revision += 1;
+  const gateChanged = schematic.gateId !== shown.gateId;
+  const settingsChanged = schematic.custom !== shown.custom;
+  const namesChanged = schematic.custom?.names !== shown.custom?.names;
+  shown = schematic;
+  if (gateChanged) showDiagnostics = false;
+  if (gateChanged || settingsChanged) target = targetForSchematic(schematic);
+  if (gateChanged || namesChanged) renderTarget();
   compiled = compileSchematic(schematic);
   resetMeasurements();
   errorOutput.hidden = true;
@@ -145,6 +202,10 @@ verify.addEventListener('click', async () => {
     status.textContent = 'Check the schematic wiring';
     return;
   }
+  if (target.truthTable.some(({ expected }) => expected === null)) {
+    status.textContent = 'Set the expected output for every row';
+    return;
+  }
 
   const runRevision = revision;
   verify.disabled = true;
@@ -161,7 +222,7 @@ verify.addEventListener('click', async () => {
     const passed = measurements.filter((row) => row.outcome === 'pass').length;
     renderResults();
     renderDetails();
-    status.textContent = `${passed} of ${inverter.truthTable.length} rows passed`;
+    status.textContent = `${passed} of ${target.truthTable.length} rows passed`;
   } catch (error) {
     if (runRevision !== revision) return;
     status.textContent = 'Simulation failed';
@@ -176,5 +237,21 @@ document.querySelector('#low-threshold').textContent = lowThreshold.toFixed(2);
 document.querySelector('#high-threshold').textContent = highThreshold.toFixed(2);
 document.querySelector('#bias-resistance').textContent = biasResistanceMegohms;
 netlistInput.addEventListener('change', renderDetails);
+gateSelect.replaceChildren(...Object.entries(gatePresets).map(([id, preset]) => new Option(preset.title, id)));
+gateSelect.add(new Option('Custom gate', customGateId));
+gateSelect.value = editor.schematic.gateId;
+gateSelect.addEventListener('change', () => editor.selectGate(gateSelect.value));
+inputNames.addEventListener('input', () => inputNames.setCustomValidity(''));
+customInputs.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const names = inputNames.value.split(',').map((name) => name.trim());
+  if (!validInputNames(names)) {
+    inputNames.setCustomValidity('Use one to four distinct names, up to 16 characters each. Start with a letter and use only letters, digits, or underscores. Y, VDD, and GND are reserved.');
+    inputNames.reportValidity();
+    return;
+  }
+  editor.setCustomInputs(names);
+});
+renderTarget();
 renderResults();
 renderDetails();

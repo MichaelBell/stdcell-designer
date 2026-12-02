@@ -1,4 +1,5 @@
-import { schematicEndpoints } from './schematic.js';
+import { defaultCanvasBounds } from './canvas-view.js';
+import { isStarterPin, schematicEndpoints } from './schematic.js';
 import { wirePoints } from './wires.js';
 
 export function selectionBox(start, end) {
@@ -15,16 +16,19 @@ export function itemsInBox(schematic, routes, box) {
     contains({ x: x - 40, y: y - 40 }) && contains({ x: x + 28, y: y + 40 }));
   const junctions = schematic.junctions.filter(contains);
   const wires = schematic.wires.filter(({ id }) => routes.get(id).every(contains));
-  return [...devices, ...junctions, ...wires].map(({ id }) => id);
+  const ports = schematicEndpoints(schematic).filter((point) => point.id.startsWith('port:') && contains(point));
+  return [...devices, ...junctions, ...wires, ...ports].map(({ id }) => id);
 }
 
-export function fitMoveToCanvas(schematic, ids, offset, grid) {
+export function fitMoveToCanvas(schematic, ids, offset, grid, canvas = defaultCanvasBounds) {
+  const right = canvas.x + canvas.width;
+  const bottom = canvas.y + canvas.height;
   const moving = [
     ...schematic.devices.filter(({ id }) => ids.has(id)).map(({ x, y }) => ({
-      x, y, minX: 60, maxX: 420, minY: 60, maxY: 340,
+      x, y, minX: canvas.x + 60, maxX: right - 140, minY: canvas.y + 60, maxY: bottom - 60,
     })),
     ...schematicEndpoints(schematic).filter(({ id }) => ids.has(id)).map(({ x, y }) => ({
-      x, y, minX: 20, maxX: 540, minY: 20, maxY: 380,
+      x, y, minX: canvas.x + 20, maxX: right - 20, minY: canvas.y + 20, maxY: bottom - 20,
     })),
   ];
   const roundInward = (value, round) => round(value / grid) * grid;
@@ -65,11 +69,14 @@ export function moveSelection(schematic, ids, offset) {
 }
 
 export function deleteSelection(schematic, ids) {
+  const removed = new Set([...ids].filter((id) => !isStarterPin(id)));
   return {
     ...schematic,
+    pinCopies: (schematic.pinCopies ?? []).filter(({ id }) => !removed.has(id)),
+    portPositions: Object.fromEntries(Object.entries(schematic.portPositions ?? {}).filter(([id]) => !removed.has(id))),
     devices: schematic.devices.filter(({ id }) => !ids.has(id)),
     junctions: schematic.junctions.filter(({ id }) => !ids.has(id)),
     wires: schematic.wires.filter(({ id, from, to }) =>
-      !ids.has(id) && !ids.has(from.split('.')[0]) && !ids.has(to.split('.')[0])),
+      !removed.has(id) && !removed.has(from.split('.')[0]) && !removed.has(to.split('.')[0])),
   };
 }

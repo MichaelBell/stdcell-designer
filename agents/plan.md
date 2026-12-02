@@ -25,7 +25,7 @@ A converged operating point can produce an apparently valid voltage at a floatin
 
 1. **Prove the simulation path — complete.** The inverter passed both rows, the NAND passed all four, a deliberately wrong NAND expectation failed only the altered row, and an off nMOS with a floating drain was classified as indeterminate. All four cases ran through the browser worker in Firefox and are repeatable with `npm test` against the same WebAssembly binary and verifier.
 2. **Build the inverter workflow — complete.** Users can place pMOS and nMOS devices on a blank schematic, wire their terminals, and verify both inverter truth-table rows. Open terminals and shorted driven ports are highlighted and linked from diagnostics. Firefox verified building, breaking, repairing, moving, and undoing edits on the inverter.
-3. **Support custom gates.** Add NAND and NOR targets, editable truth tables, and named input handling. Add browser-local save and restore so a reload preserves the current design. Explicit junctions, branches, and separation of crossing wires are already implemented in the inverter editor.
+3. **Support custom gates — complete.** The editor offers inverter, NAND, NOR, and editable custom truth tables with one to four named inputs. It supports explicit junctions and keeps crossing wires on separate nets. It saves each target's schematic, custom truth table, and active target in browser storage. Firefox verified a drawn NOR and named custom gate, edits and undo, and restoration after reload.
 4. **Polish the first release.** Add the worked inverter and expandable simulation details. Walk through the first-run flow with a learner and have an engineer inspect a failing circuit using the voltage readings and generated SPICE.
 
 ## Decisions to revisit

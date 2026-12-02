@@ -1,11 +1,26 @@
-import { inverter } from './inverter.js';
+import { newCustomTable, targetForSchematic } from './gates.js';
 
-export const ports = [
-  { id: 'port:a', label: 'A', node: 'a', direction: 'right', x: 40, y: 200 },
+const fixedPorts = [
   { id: 'port:y', label: 'Y', node: 'y', direction: 'left', x: 520, y: 200 },
   { id: 'port:vdd', label: 'VDD', node: 'vdd', direction: 'down', x: 280, y: 40 },
   { id: 'port:gnd', label: 'GND', node: '0', direction: 'up', x: 280, y: 360 },
 ];
+
+export function isStarterPin(id) {
+  return id.startsWith('port:') && !id.startsWith('port:copy-');
+}
+
+function schematicPorts(schematic) {
+  const { starterPortPositions = {}, portPositions = {}, pinCopies = [] } = schematic;
+  const { inputs, inputLabels } = targetForSchematic(schematic);
+  const inputPorts = inputs.map((node, index) => ({
+    id: `port:${node}`, label: inputLabels?.[node] ?? node.toUpperCase(), node, direction: 'right', x: 40,
+    y: 200 + (inputs.length > 2 ? 60 : 120) * (index - (inputs.length - 1) / 2),
+  }));
+  const starters = [...inputPorts, ...fixedPorts];
+  const copies = pinCopies.map(({ id, node }) => ({ ...starters.find((port) => port.node === node), id }));
+  return [...starters, ...copies].map((port) => ({ ...port, ...starterPortPositions[port.id], ...portPositions[port.id] }));
+}
 
 export const deviceTypes = {
   p: { label: 'pMOS', prefix: 'MP', bulk: 'vdd', bulkLabel: 'VDD', model: 'pch', width: '2u', sourceSign: -1 },
@@ -22,12 +37,25 @@ export function deviceTerminals(device) {
   ];
 }
 
-export function schematicEndpoints({ devices, junctions = [], portPositions = {} }) {
-  return [
-    ...ports.map((port) => ({ ...port, ...portPositions[port.id] })),
-    ...devices.flatMap(deviceTerminals),
-    ...junctions,
-  ];
+export function schematicEndpoints(schematic) {
+  const { devices, junctions = [] } = schematic;
+  return [...schematicPorts(schematic), ...devices.flatMap(deviceTerminals), ...junctions];
+}
+
+export function withCustomInputNames(schematic, names) {
+  const { custom } = schematic;
+  if (custom.names.length === names.length) return { ...schematic, custom: { ...custom, names } };
+
+  const next = { ...schematic, custom: newCustomTable(names) };
+  const inputs = targetForSchematic(next).inputs;
+  const removedNodes = targetForSchematic(schematic).inputs.filter((node) => !inputs.includes(node));
+  const removed = new Set(schematicPorts(schematic).filter(({ node }) => removedNodes.includes(node)).map(({ id }) => id));
+  return {
+    ...next,
+    pinCopies: schematic.pinCopies.filter(({ id }) => !removed.has(id)),
+    portPositions: Object.fromEntries(Object.entries(schematic.portPositions).filter(([id]) => !removed.has(id))),
+    wires: schematic.wires.filter(({ from, to }) => !removed.has(from) && !removed.has(to)),
+  };
 }
 
 export function connectedNets(endpoints, wires) {
@@ -37,6 +65,16 @@ export function connectedNets(endpoints, wires) {
     neighbors.get(to).push(from);
   }
 
+  // Aliases join the electrical nets without adding drawable wire edges.
+  const nodeByPort = new Map();
+  const portsByNode = new Map();
+  for (const { id, node } of endpoints) {
+    if (node === undefined) continue;
+    nodeByPort.set(id, node);
+    if (!portsByNode.has(node)) portsByNode.set(node, []);
+    portsByNode.get(node).push(id);
+  }
+
   const visited = new Set();
   const nets = [];
   for (const { id } of endpoints) {
@@ -44,7 +82,10 @@ export function connectedNets(endpoints, wires) {
     const connected = [id];
     visited.add(id);
     for (const endpoint of connected) {
-      for (const neighbor of neighbors.get(endpoint)) {
+      const node = nodeByPort.get(endpoint);
+      const aliases = portsByNode.get(node) ?? [];
+      portsByNode.delete(node);
+      for (const neighbor of [...neighbors.get(endpoint), ...aliases]) {
         if (visited.has(neighbor)) continue;
         visited.add(neighbor);
         connected.push(neighbor);
@@ -57,37 +98,45 @@ export function connectedNets(endpoints, wires) {
 
 export function compileSchematic(schematic) {
   const { devices, wires } = schematic;
-  const terminals = [...ports.slice(0, 2), ...devices.flatMap(deviceTerminals)];
+  const target = targetForSchematic(schematic);
+  const spiceInput = (node) => target.inputLabels?.[node] ? `in_${target.inputLabels[node].toLowerCase()}` : node;
+  const ports = schematicPorts(schematic);
+  const starters = ports.filter(({ id }) => isStarterPin(id));
+  const requiredPorts = starters.filter(({ node }) => node === 'y' || target.inputs.includes(node));
+  const terminals = [...requiredPorts, ...devices.flatMap(deviceTerminals)];
   const { nets } = connectedNets(schematicEndpoints(schematic), wires);
   const junctionIds = new Set((schematic.junctions ?? []).map(({ id }) => id));
+  const nodeByPort = new Map(ports.map(({ id, node }) => [id, node]));
   const connectedTerminals = new Set(nets.flatMap((net) => {
     const terminalsOnNet = net.filter((id) => !junctionIds.has(id));
-    return terminalsOnNet.length > 1 ? terminalsOnNet : [];
+    const distinctTerminals = new Set(terminalsOnNet.map((id) => nodeByPort.get(id) ?? id));
+    return distinctTerminals.size > 1 ? terminalsOnNet : [];
   }));
   const issues = [];
   if (devices.length === 0) {
     issues.push({ message: 'Place a transistor to start the circuit.', endpoints: [] });
   }
-  for (const { id, label } of terminals) {
+  for (const { id, label, node } of terminals) {
     if (!connectedTerminals.has(id)) {
-      issues.push({ message: `Connect ${label}.`, endpoints: [id] });
+      const endpoints = node === undefined ? [id] : ports.filter((port) => port.node === node).map((port) => port.id);
+      issues.push({ message: `Connect ${label}.`, endpoints });
     }
   }
 
   const nodes = new Map();
   let outputAlias;
   for (const connected of nets) {
-    const drivers = ports.filter((port) => port.node !== 'y' && connected.includes(port.id));
+    const drivers = starters.filter((port) => port.node !== 'y' && connected.includes(port.id));
     const drivenNode = drivers[0]?.node;
     const hasOutput = connected.includes('port:y');
     if (drivers.length > 1) {
       issues.push({
         message: `Separate ${drivers.map(({ label }) => label).join(', ')}. They are wired together.`,
-        endpoints: drivers.map(({ id: portId }) => portId),
+        endpoints: ports.filter(({ node }) => drivers.some((driver) => driver.node === node)).map(({ id }) => id),
       });
     }
-    if (hasOutput) outputAlias = drivenNode;
-    const node = drivenNode ?? (hasOutput ? 'y' : `net_${connected[0].replace('.', '_').toLowerCase()}`);
+    if (hasOutput && drivenNode !== undefined) outputAlias = spiceInput(drivenNode);
+    const node = drivenNode !== undefined ? spiceInput(drivenNode) : hasOutput ? 'y' : `net_${connected[0].replace('.', '_').toLowerCase()}`;
     for (const endpoint of connected) nodes.set(endpoint, node);
   }
 
@@ -96,9 +145,11 @@ export function compileSchematic(schematic) {
     issues,
     wireNodes: new Map(wires.map(({ id, from }) => [id, nodes.get(from)])),
     circuit: {
-      title: inverter.title,
-      inputs: inverter.inputs,
-      truthTable: inverter.truthTable,
+      title: target.title,
+      inputs: target.inputs.map(spiceInput),
+      truthTable: target.truthTable.map(({ inputs, expected }) => ({
+        inputs: Object.fromEntries(Object.entries(inputs).map(([id, value]) => [spiceInput(id), value])), expected,
+      })),
       outputAlias,
       devices: devices.map(({ id, type }) => {
         const { bulk, model, width } = deviceTypes[type];

@@ -4,16 +4,22 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Standard Cell Designer</title>
-    <meta name="description" content="Build and verify a transistor-level CMOS inverter with ngspice in your browser.">
+    <meta name="description" content="Build and verify transistor-level CMOS logic gates with ngspice in your browser.">
     <link rel="stylesheet" href="./styles.css">
     <script type="module" src="./app.js"></script>
   </head>
   <body>
     <main>
       <header class="page-header">
-        <p class="brand">Standard Cell Designer</p>
-        <h1>CMOS inverter</h1>
-        <p>Build the inverter from transistors, then check both input states with ngspice.</p>
+        <div>
+          <p class="brand">Standard Cell Designer</p>
+          <h1 id="gate-title">CMOS inverter</h1>
+          <p>Build a gate from transistors and check its truth table with ngspice.</p>
+        </div>
+        <div class="gate-picker">
+          <label for="gate-target">Target gate</label>
+          <select id="gate-target"></select>
+        </div>
       </header>
 
       <div class="workspace">
@@ -25,6 +31,7 @@
           <div class="editor-controls" role="group" aria-label="Schematic tools">
             <button type="button" class="secondary" data-device-type="p" aria-pressed="false">Add pMOS</button>
             <button type="button" class="secondary" data-device-type="n" aria-pressed="false">Add nMOS</button>
+            <select id="add-pin" aria-label="Add pin"></select>
             <button type="button" class="secondary" id="delete-selection" disabled>Remove</button>
             <button type="button" class="secondary" id="clear-schematic" disabled>Clear</button>
             <button type="button" class="secondary" id="undo" aria-keyshortcuts="Control+Z Meta+Z" title="Undo (Ctrl+Z)" disabled>Undo</button>
@@ -47,9 +54,10 @@
             </svg>
           </div>
           <p id="editor-hint" class="editor-hint" role="status"></p>
+          <p id="save-status" class="editor-hint" role="status" hidden></p>
           <details class="wiring-hint">
-            <summary>Inverter wiring hint</summary>
-            <p>Wire both gates (G) to A and both drains (D) to Y. Connect the pMOS source (S) to VDD and the nMOS source to GND.</p>
+            <summary>Wiring hint</summary>
+            <p id="gate-hint"></p>
           </details>
         </section>
 
@@ -59,12 +67,20 @@
             <span>DC operating point</span>
           </header>
           <div class="verification-body">
-            <table aria-labelledby="verification-heading">
-              <thead>
-                <tr><th scope="col">Input A</th><th scope="col">Expected Y</th><th scope="col">Measured Y</th><th scope="col">Result</th></tr>
-              </thead>
-              <tbody id="results"></tbody>
-            </table>
+            <form id="custom-inputs" class="custom-inputs" hidden>
+              <label for="input-names">Input names</label>
+              <div class="custom-input-controls">
+                <input id="input-names" type="text" maxlength="80" spellcheck="false" autocomplete="off" aria-describedby="input-help">
+                <button type="submit" class="secondary">Apply</button>
+              </div>
+              <p id="input-help">Enter one to four comma-separated names. Changing the input count clears the expected outputs and removes wires to deleted inputs. Undo restores both.</p>
+            </form>
+            <div class="table-scroll">
+              <table aria-labelledby="verification-heading">
+                <thead><tr id="result-columns"></tr></thead>
+                <tbody id="results"></tbody>
+              </table>
+            </div>
             <div id="wire-legend" class="wire-legend" hidden>
               <p>Select a result row to show wire voltages.</p>
               <ul aria-label="Wire color legend">
@@ -90,11 +106,8 @@
         <summary>Simulation details</summary>
         <div class="details-content">
           <p>Generic level 1 MOSFET models. Outputs at or below <span id="low-threshold"></span> V are logic 0. Outputs at or above <span id="high-threshold"></span> V are logic 1. An intermediate voltage or a logic level that changes under a <span id="bias-resistance"></span> MΩ pull is indeterminate. A current path between opposing drivers is a conflict even if the measured voltage is at a rail.</p>
-          <label for="netlist-input">Testbench input A</label>
-          <select id="netlist-input">
-            <option value="0">0</option>
-            <option value="1">1</option>
-          </select>
+          <label for="netlist-input">Testbench inputs</label>
+          <select id="netlist-input"></select>
           <pre id="netlist" aria-label="Unloaded SPICE testbench"></pre>
           <h3>ngspice log</h3>
           <pre id="log">Run verification to see simulator output.</pre>
